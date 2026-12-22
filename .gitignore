@@ -1,0 +1,22 @@
+# Raw telemetry and experiment logs stay out of git
+data/raw/*
+!data/raw/.gitkeep
+
+# Agent worktrees and cross-agent threads
+.claude/worktrees/
+.agent-threads/
+
+# Python artefacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# OS and editor clutter
+.DS_Store
+Thumbs.db

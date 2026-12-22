@@ -1,0 +1,27 @@
+{
+  "experiment_id": "E-001-concurrency-sweep",
+  "hypothesis_id": "H-001",
+  "created_date": "2026-12-08",
+  "subscription_only": true,
+  "concurrency_levels": [1, 2, 4],
+  "replicates_per_level": 2,
+  "max_wall_clock_minutes": 90,
+  "window_hours": 0.25,
+  "required_streams": ["git", "session", "tests"],
+  "starter_path": "targets/cfd-solver/starter",
+  "staff_test_path": "targets/cfd-solver/staff/test_benchmarks.py",
+  "raw_output_dir": "data/raw/E-001",
+  "derived_output_path": "data/derived/E-001-windows.jsonl",
+  "models": [
+    "linear_pressure_flow",
+    "closed_queueing_baseline",
+    "usl_baseline"
+  ],
+  "evaluation": {
+    "cv_scheme": "leave_one_run_out",
+    "min_relative_rmse_improvement": 0.10,
+    "min_held_out_runs_won": 4,
+    "min_active_flux_windows": 12,
+    "max_density_pressure_abs_corr": 0.90
+  }
+}

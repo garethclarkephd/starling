@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "starling"
+version = "0.1.0"
+description = "Coupled CFD benchmark and flow-model instrumentation for multi-agent coding swarms."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["starling*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

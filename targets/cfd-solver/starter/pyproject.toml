@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cfd-solver"
+version = "0.1.0"
+description = "2D incompressible Navier-Stokes solver built in a Starling Track A run."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "scipy>=1.12",
+]
+
+[tool.setuptools.packages.find]
+include = ["cfd_solver*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

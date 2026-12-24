@@ -12,7 +12,7 @@ The design specification ([docs/specs/2026-12-08-starling-design.md](docs/specs/
 
 ## Research tracks and scope
 
-- **Track A (build benchmark):** Coding swarms implement a small 2D incompressible CFD solver from `targets/cfd-solver/starter/` inside a fresh repository per run. Hidden checks in `targets/cfd-solver/staff/` verify outputs against Poiseuille flow, the Taylor-Green vortex, and published lid-driven-cavity benchmarks.
+- **Track A (build benchmark):** Coding swarms implement a small 2D incompressible CFD solver from `targets/cfd-solver/starter/` inside a fresh repository per run. Hidden checks in `targets/cfd-solver/staff/` verify outputs against Poiseuille flow, the Taylor-Green vortex, and published lid-driven-cavity benchmarks. "Hidden" means withheld from the agent during a run, not secret: the staff checks are published here for scrutiny and replication, and run only after a run closes.
 - **Track B (flow vs queueing model):** Telemetry from Track A maps active agents per module to density, merged changes per hour to flux, contention on shared files to pressure, and conflicts plus rework to turbulence. Every hypothesis is written in `docs/hypotheses/H-NNN.md` before its run and compared against a plain queueing model. A flow model that fails to beat the baseline counts as a published negative result.
 - **Out of scope:** Metered API-driven swarm runs (experiments use interactive sessions, subagents, or scheduled routines only), 3D or compressible CFD solvers, and committing raw session logs to git.
 

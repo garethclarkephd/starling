@@ -1,48 +1,84 @@
 # Starling
 
-Starling is a research repository that couples a multi-agent software build benchmark with measured modelling of swarm coordination. A coding swarm builds a 2D incompressible computational fluid dynamics (CFD) solver verified against analytical and published solutions (Track A), while telemetry from those runs tests whether continuum flow models predict swarm throughput and breakdown better than a plain queueing baseline (Track B).
+Starling couples a multi-agent software build benchmark (**Track A**) with quantitative modelling of coding-swarm coordination (**Track B**). Coding agents build a 2D incompressible computational fluid dynamics (CFD) solver verified against analytical and published solutions, while telemetry from those same runs tests whether shared-file contention ("pressure") predicts throughput better than density-only queueing baselines.
+
+![Visual abstract](docs/figures/visual-abstract.svg)
+
+**[Open interactive visual abstract →](https://garethclarkephd.github.io/garethclarkephd/visuals/starling/interactive.html)**
+
+## Background
+
+Multi-agent coding systems show wide swings in performance depending on task structure and coordination overhead ([Kim et al., 2025/2026](https://arxiv.org/abs/2512.08296); [Li et al., 2026](https://arxiv.org/abs/2606.00655)). Asynchronous worktree workflows improve completion on software benchmarks ([Geng & Neubig, 2026](https://arxiv.org/abs/2603.21489)), yet merge conflicts remain common in parallel AI pull requests ([Ogenrwot & Businge, 2026](https://arxiv.org/abs/2604.03551)), and conflict-free synchronisation still leaves semantic defects ([Pugachev, 2025](https://arxiv.org/abs/2510.18893)). Queueing schedulers offer one baseline ([Carbowitz & Kumar, 2026](https://arxiv.org/abs/2606.03115)), while Gunther's Universal Scalability Law (USL) models throughput as a rational function of concurrency, contention, and coherency delay ([Gunther, 2008](https://arxiv.org/abs/0808.1431)).
+
+On the domain side, CFD benchmarks for LLMs evaluate executability, solution accuracy, and numerical convergence ([Somasekharan et al., 2025/2026](https://arxiv.org/abs/2509.20374)), and multi-agent workflows have been applied to immersed-boundary 3D sphere flows ([Xu et al., 2025](https://arxiv.org/abs/2507.23693)).
 
 ## Motivation
 
-Multi-agent coding setups often report productivity gains on synthetic tasks where partial or brittle code can still pass weak checks. Conversely, analogies between software teams and fluid flow usually remain metaphors because nobody specifies measurable quantities or pits them against a simpler statistical baseline. Starling binds both problems together: the CFD target provides exact numerical checks that prevent false passes, and the repository history, worktree activity, and test outcomes generated during each build supply Track B with run data at no additional run cost.
+Evaluating coding swarms on synthetic tasks with weak tests lets brittle code pass as progress. Meanwhile, analogies between software teams and fluid flow usually stay metaphorical because nobody defines measurable variables or tests them against a plain queueing model. A 2D Navier-Stokes solver fixes both gaps: exact physics checks catch broken numerical solvers, and the git history, session events, and `pytest` logs generated during each build supply Track B telemetry at zero extra run cost.
 
-## Current status
+## Pre-Registered Hypothesis (`H-001`)
 
-The design specification ([docs/specs/2026-12-08-starling-design.md](docs/specs/2026-12-08-starling-design.md)), audited literature scan ([docs/literature/2026-12-08-primary-audit.md](docs/literature/2026-12-08-primary-audit.md)), [ADR-0001](docs/decisions/ADR-0001-usl-baseline-and-turbulence-split.md), pre-registered hypothesis [H-001](docs/hypotheses/H-001.md), and experiment protocol [E-001-concurrency-sweep](experiments/E-001-concurrency-sweep/protocol.md) are in place. The `starling` Python package provides git, worktree, session, and `pytest` JUnit XML telemetry ingestion, JSONL validation and missing-stream flagging, window metrics with separate textual and semantic turbulence rates, and flow-versus-queueing and Gunther USL comparison models. Under `targets/cfd-solver/`, the Track A starter API contract and hidden staff checks for Poiseuille flow, Taylor-Green vortex convergence, and Ghia et al. (1982) lid-driven cavity profiles are ready. Track A has ten executed runs, all passing 6 of 6 hidden staff benchmarks with complete telemetry. Six are clean runs used in the primary analysis, two each at `N = 1`, `N = 2` and `N = 4`. The other four stay in the ledger but are excluded: a deviated pilot (`E-001-N1-R1`), and three runs (`E-001-N2-R2`, `E-001-N4-R1` and `E-001-N4-R2`) whose workers needed a follow-up prompt after an account quota failure. The hidden benchmarks do not cover everything: five of the seven multi-worker runs fail some of their own public tests, 42 failures in total, mostly because the solver accepts invalid inputs that the tests expect it to reject. Track B remains unresolved: six active-flux windows have accumulated against a minimum of 12, so [E-001](experiments/E-001-concurrency-sweep/results.md) returns `null_b_unidentifiable`. Flux took a single value at each worker count, so the model errors in the results are not evidence for or against any model. A follow-up experiment needs a different design rather than more replicates.
+Committed before any `E-001` run executed ([`docs/hypotheses/H-001.md`](docs/hypotheses/H-001.md)):
 
-## Research tracks and scope
+- **H-001:** Across worker counts `N ∈ {1, 2, 4}`, a linear flow model incorporating shared-file contention (`pressure`) predicts held-out active-window merge throughput (`flux`) better than density-only queueing baselines (`closed_queueing_baseline` and Gunther's `usl_baseline`).
+- **Secondary check:** Separate `textual_turbulence` (git merge conflicts/hr) from `semantic_turbulence` (test-detected rework/hr) to test whether worktree isolation merely converts merge conflicts into semantic contract mismatches.
 
-- **Track A (build benchmark):** Coding swarms implement a small 2D incompressible CFD solver from `targets/cfd-solver/starter/` inside a fresh repository per run. Hidden checks in `targets/cfd-solver/staff/` verify outputs against Poiseuille flow, the Taylor-Green vortex, and published lid-driven-cavity benchmarks. "Hidden" means withheld from the agent during a run, not secret: the staff checks are published here for scrutiny and replication, and run only after a run closes.
-- **Track B (flow vs queueing model):** Telemetry from Track A maps active agents per module to density, merged changes per hour to flux, contention on shared files to pressure, and conflicts plus rework to turbulence. Every hypothesis is written in `docs/hypotheses/H-NNN.md` before its run and compared against a plain queueing model. A flow model that fails to beat the baseline counts as a published negative result.
-- **Out of scope:** Metered API-driven swarm runs (experiments use interactive sessions, subagents, or scheduled routines only), 3D or compressible CFD solvers, and committing raw session logs to git.
+## Falsification Strategy
 
-## Quick start
+Evaluation uses leave-one-run-out (LORO) cross-validation across complete primary runs (all three telemetry streams—`git`, `session`, `tests`—present; incomplete or deviated runs stay visible in the ledger and are excluded from primary totals):
 
-Prerequisites: Python 3.11 or newer and `pytest` (`pip install -e .[dev]`).
+- **Positive support:** `linear_pressure_flow` lowers pooled LORO RMSE by at least 10% versus *both* baselines and wins on at least 4 of 6 held-out runs.
+- **Null outcome A (negative result):** Either density-only baseline matches or beats `linear_pressure_flow` within 10%. Published as a negative result.
+- **Null outcome B (unidentifiable / collinear):** `|r(density, pressure)| > 0.90` or fewer than 12 active-flux windows accumulate. Reported as inconclusive; fixes belong in `H-002` / `E-002`, never as retroactive edits to `H-001`.
 
-Run the scaffold test suite from the repository root:
+## Methodology
+
+- **Track A (`targets/cfd-solver/`):** Each run provisions a fresh repository from `starter/` (API contract + brief). Agents implement a 2D incompressible CFD solver and write their own public tests. After the run closes, `staff/` checks run externally against Poiseuille flow, Taylor-Green vortex convergence, and Ghia et al. (1982) lid-driven cavity profiles ([`doi:10.1016/0021-9991(82)90058-4`](https://doi.org/10.1016/0021-9991(82)90058-4), cross-referenced with Botella & Peyret 1998 [`doi:10.1016/S0045-7930(98)00002-4`](https://doi.org/10.1016/S0045-7930(98)00002-4)). "Hidden" means **withheld from the agent during the run, not secret**—the staff checks live in this repo for scrutiny and replication.
+- **Track B (`starling/`):** Fixed 15-minute non-overlapping windows compute density (`rho`: active agents per active module), flux (`q`: merged commits/hr), pressure (`P`: share of touches on shared files), and split textual vs semantic turbulence. Stall windows (`q = 0`) are retained and checked separately for lagged precursors.
+- **Out of scope:** Metered API-driven swarm runs, 3D or compressible CFD, and committing raw session logs to git.
+
+## Results (`E-001-concurrency-sweep`, 24 Dec 2026)
+
+Full ledger, run notes, failure breakdown, and corrections are in [`experiments/E-001-concurrency-sweep/results.md`](experiments/E-001-concurrency-sweep/results.md).
+
+- **Track A — 10 executed runs, all `6/6` hidden staff benchmarks:** Six clean primary runs (two each at `N = 1, 2, 4`) plus four excluded runs retained in the ledger (`E-001-N1-R1` deviated pilot; `N2-R2`, `N4-R1`, `N4-R2` resumed after a quota pause).
+- **Multi-worker contract gap (42 public-test failures):** All three `N = 1` runs passed 100% (`0/77` failures). Five of the seven multi-worker runs failed some of their own public tests (`38/279` at `N = 2`, `4/339` at `N = 4`). Forty-one of 42 failures are missing input-validation checks (`nan`, `inf`, `0.0` not raising `ValueError`) where solver and tests had different authors; one (`E-001-N2-R2b`, `solve_taylor_green` at `t_end = 0.0`) is a real numerical error (`0.86%` low = `cos(dx/2)` on a `24×24` grid from face-to-cell-centre averaging). Hidden staff checks use valid physical inputs only, so `6/6` misses all 42.
+- **Track B — `null_b_unidentifiable`:** Six active-flux windows accumulated against the minimum of 12 (`r(density, pressure) = 0.8943`, just under the `0.90` ceiling). Model RMSE values (`linear_pressure_flow` `24.74`, `closed_queueing_baseline` `17.51`, `usl_baseline` `0.00`) are **not evidence for or against any model**: flux took exactly one value per worker count (`48`, `8`, `16`/hr for `N = 1, 2, 4`), so a three-parameter USL curve interpolates three points with zero error by construction.
+- **Measurement defects caught for `E-002`:**
+  1. `compute_window_metrics` counted file *reads* (shared starter files), not only edits; write-only pressure was `0` in every multi-worker run because workers owned disjoint files.
+  2. `E-001-N2-R1` pressure was corrected on 24 Dec 2026 from `0.0769` to `0.3333` after re-exporting a managed worktree transcript path.
+  3. `--first-parent` git logging counted individual commits at `N = 1` (`48`/hr) versus merge commits at `N >= 2` (`8`–`16`/hr); units must be standardised before `H-002`.
+
+## Next Steps (`H-002` / `E-002`)
+
+- **Overlapping ownership & longer builds:** Assign shared-module edits and repeated integration checkpoints inside each run so flux can vary with pressure rather than equalling `N` per window.
+- **Fix telemetry before running `H-002`:** Restrict pressure to multi-agent *writes/edits*, standardise flux units (`branch_merges` vs `module_commits`), and use 1–2 min windows for sub-10-min builds.
+- **Contract-first multi-worker checks:** Test whether a shared input-validation contract or periodic state reset ([Tan et al., 2026](https://arxiv.org/abs/2610.20563)) eliminates the split-author contract failures.
+- **Expand staff checks:** Add boundary/invalid-input cases and `t_end = 0.0` exactness checks to `targets/cfd-solver/staff/` in a new benchmark version without altering `E-001` scoring retroactively.
+
+## Quick Start
+
+Prerequisites: Python 3.11+ and `pytest` (`pip install -e ".[dev]"`).
 
 ```powershell
 py -m pytest
 ```
 
-On POSIX shells, run `pytest`. Raw experiment logs live in `data/raw/` (gitignored) and stay local; derived tables and experiment summaries live under `data/derived/` and `experiments/`.
+Raw experiment logs stay local under `data/raw/` (gitignored); derived tables and summaries live in `data/derived/` and `experiments/`.
 
-## Repository layout
+## Repository Layout
 
-- `docs/specs/2026-12-08-starling-design.md`: initial system and study design specification.
-- `docs/questions.md`: research questions for Track A and Track B.
-- `docs/hypotheses/`: pre-registered hypotheses (`H-NNN.md`), committed before each run.
-- `docs/literature/`: literature scan notes (first scheduled research task).
-- `docs/decisions/`: architecture and methodology decision records.
-- `targets/cfd-solver/`: proving-ground split between `starter/` (task brief handed to the swarm) and `staff/` (hidden benchmark checks).
-- `starling/`: Python package for telemetry ingestion, JSONL event schema validation, flow metrics, flow-versus-queueing/USL models, and leave-one-run-out analysis.
-- `scripts/`: deterministic CLI automation (`scripts/run_experiment.py`) for provisioning fresh solver repositories, running external staff checks, collecting telemetry, and rendering experiment results.
-- `experiments/`: per-run folders (`E-NNN-<slug>/`) holding `protocol.md`, configuration, and result summaries.
-- `data/raw/` and `data/derived/`: gitignored raw telemetry logs and tracked derived datasets.
-- `papers/`: manuscript drafts and figures.
-- `tests/`: `pytest` suites covering event validation, synthetic metrics, and model recovery tests.
+- `docs/` — Design spec (`specs/`), primary literature audit (`literature/`), ADRs (`decisions/`), research questions (`questions.md`), pre-registered hypotheses (`hypotheses/`), and static visual abstract (`figures/`).
+- `targets/cfd-solver/` — Track A `starter/` brief and withheld `staff/` verification checks.
+- `starling/` — Telemetry ingestion, JSONL validation, flow metrics, queueing/USL models, and LORO evaluation.
+- `scripts/run_experiment.py` — Provisions isolated solver repos, runs external checks, collects telemetry, and renders reports.
+- `experiments/E-001-concurrency-sweep/` — Protocol, config, and full results ledger.
+- `papers/`, `data/derived/`, `tests/` — Manuscript drafts, tracked derived data, and unit/recovery tests.
+
+## References
+
+All 12 audited primary citations are documented with provenance in [`docs/literature/2026-12-08-primary-audit.md`](docs/literature/2026-12-08-primary-audit.md).
 
 ## Licence
 
-Dual-licensed: code is licensed under the [MIT License](LICENSE), and research prose/protocols are licensed under [CC BY 4.0](LICENSE-DOCS).
+Code is licensed under the [MIT License](LICENSE); research prose and protocols are licensed under [CC BY 4.0](LICENSE-DOCS).

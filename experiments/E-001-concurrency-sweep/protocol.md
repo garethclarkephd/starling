@@ -2,7 +2,7 @@
 
 - **Experiment ID:** `E-001-concurrency-sweep`
 - **Hypothesis:** [H-001](../../docs/hypotheses/H-001.md) (pre-registered before execution)
-- **Status:** Three of six matrix cells have a clean primary run; three replacement runs are declared below
+- **Status:** Complete; all six matrix cells have a clean primary run (four of them replacement runs)
 - **Configuration:** [config.json](config.json)
 
 ## 1. Run Matrix

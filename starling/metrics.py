@@ -52,7 +52,7 @@ def _is_non_worker_event(event: TelemetryEvent) -> bool:
     """Return True for infrastructure/snapshot events that are not coding workers."""
     if is_seed_event(event):
         return True
-    if event.stream == "tests" and event.kind == "test_run" and event.agent_id in INFRASTRUCTURE_TEST_AGENTS:
+    if event.stream == "tests" and event.agent_id in INFRASTRUCTURE_TEST_AGENTS:
         return True
     if event.stream == "worktree" and not event.files:
         if event.metadata.get("is_snapshot") and event.metadata.get("branch") == "main":

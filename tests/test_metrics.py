@@ -178,3 +178,44 @@ def test_compute_window_metrics_ignores_placeholder_root_module() -> None:
     assert metrics.active_agents == 1
     assert metrics.active_modules == 2
     assert metrics.density == pytest.approx(0.5)
+
+
+def test_compute_window_metrics_excludes_pytest_rework_from_active_agents() -> None:
+    events = [
+        TelemetryEvent(
+            run_id="E-001",
+            timestamp="2026-12-23T23:50:00Z",
+            stream="session",
+            kind="session_activity",
+            agent_id="worker-1",
+            module="cfd_solver",
+            files=("cfd_solver/api.py",),
+        ),
+        TelemetryEvent(
+            run_id="E-001",
+            timestamp="2026-12-23T23:51:00Z",
+            stream="session",
+            kind="session_activity",
+            agent_id="worker-2",
+            module="tests",
+            files=("tests/test_contract.py",),
+        ),
+        TelemetryEvent(
+            run_id="E-001",
+            timestamp="2026-12-23T23:55:00Z",
+            stream="tests",
+            kind="rework",
+            agent_id="pytest",
+            module="tests",
+            files=("tests/test_contract.py",),
+            metadata={"conflict_type": "semantic"},
+        ),
+    ]
+    metrics = compute_window_metrics(events, window_hours=0.25)
+    assert metrics.active_agents == 2
+    assert metrics.active_modules == 2
+    assert metrics.density == pytest.approx(1.0)
+    assert metrics.pressure == pytest.approx(0.0)
+    assert metrics.semantic_rework == 1
+    assert metrics.semantic_turbulence == pytest.approx(4.0)
+    assert metrics.turbulence == pytest.approx(4.0)

@@ -67,11 +67,20 @@ def read_event_log(path: Path | str) -> list[TelemetryEvent]:
     return events
 
 
+SEED_COMMIT_AUTHOR = "Starling Provisioner"
+SEED_COMMIT_PREFIX = "chore: seed Track A"
+
+
+def _is_seed_commit(author: str, subject: str) -> bool:
+    return author == SEED_COMMIT_AUTHOR and subject.startswith(SEED_COMMIT_PREFIX)
+
+
 def collect_git_commits(
     repo_path: Path | str,
     run_id: str,
     *,
     default_module: str = "root",
+    author_agent_map: Mapping[str, str] | None = None,
 ) -> list[TelemetryEvent]:
     """Extract commit history from an isolated Track A solver repository."""
     repo = Path(repo_path)
@@ -99,21 +108,28 @@ def collect_git_commits(
         author = lines[3].strip()
         subject = lines[4].strip()
         touched = tuple(dict.fromkeys(line.strip() for line in lines[5:] if line.strip()))
+        is_seed = _is_seed_commit(author, subject)
+        mapped_agent = author if is_seed else (author_agent_map.get(author, author) if author_agent_map else author)
+        meta: dict[str, Any] = {
+            "commit": commit_hash,
+            "subject": subject,
+            "is_merge": len(parents) >= 2,
+            "parent_count": len(parents),
+        }
+        if is_seed:
+            meta["is_seed"] = True
+        if mapped_agent != author:
+            meta["git_author"] = author
         events.append(
             TelemetryEvent(
                 run_id=run_id,
                 timestamp=iso_time,
                 stream="git",
                 kind="commit_merged",
-                agent_id=author,
+                agent_id=mapped_agent,
                 module=_module_from_files(touched, default_module),
                 files=touched,
-                metadata={
-                    "commit": commit_hash,
-                    "subject": subject,
-                    "is_merge": len(parents) >= 2,
-                    "parent_count": len(parents),
-                },
+                metadata=meta,
             )
         )
     return events
@@ -161,6 +177,7 @@ def collect_worktree_snapshot(
             continue
 
         agent_id = branch_name or Path(worktree_path).name or "worktree"
+        meta["is_snapshot"] = True
         events.append(
             validate_event(
                 {
@@ -435,6 +452,37 @@ def collect_pytest_junit(
     return events
 
 
+def _remap_single_worker_git_commits(
+    events: list[TelemetryEvent],
+    worker_agent_id: str,
+) -> list[TelemetryEvent]:
+    remapped: list[TelemetryEvent] = []
+    for event in events:
+        if (
+            event.stream == "git"
+            and not event.metadata.get("is_seed")
+            and event.agent_id != SEED_COMMIT_AUTHOR
+            and event.agent_id != worker_agent_id
+        ):
+            meta = dict(event.metadata)
+            meta.setdefault("git_author", event.agent_id)
+            remapped.append(
+                TelemetryEvent(
+                    run_id=event.run_id,
+                    timestamp=event.timestamp,
+                    stream=event.stream,
+                    kind=event.kind,
+                    agent_id=worker_agent_id,
+                    module=event.module,
+                    files=event.files,
+                    metadata=meta,
+                )
+            )
+        else:
+            remapped.append(event)
+    return remapped
+
+
 def collect_run_telemetry(
     run_id: str,
     repo_path: Path | str,
@@ -445,10 +493,12 @@ def collect_run_telemetry(
     junit_xml_paths: Sequence[Path | str] | None = None,
     output_jsonl: Path | str | None = None,
     required_streams: Iterable[str] = DEFAULT_REQUIRED_STREAMS,
+    author_agent_map: Mapping[str, str] | None = None,
+    expected_workers: int | None = None,
 ) -> tuple[list[TelemetryEvent], TelemetryCompleteness]:
     """Run all configured collectors for a Track A repo and flag missing streams."""
     events: list[TelemetryEvent] = []
-    events.extend(collect_git_commits(repo_path, run_id))
+    events.extend(collect_git_commits(repo_path, run_id, author_agent_map=author_agent_map))
 
     if worktree_log is not None:
         events.extend(collect_worktree_log(worktree_log, run_id))
@@ -469,6 +519,11 @@ def collect_run_telemetry(
                     events.extend(collect_session_dir(p, run_id))
                 else:
                     events.extend(collect_session_events(p, run_id))
+
+    if expected_workers == 1 and not author_agent_map:
+        session_agents = {e.agent_id for e in events if e.stream == "session"}
+        if len(session_agents) == 1:
+            events = _remap_single_worker_git_commits(events, next(iter(session_agents)))
 
     if junit_xml_paths is not None:
         for xml_path in junit_xml_paths:

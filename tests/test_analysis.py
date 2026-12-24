@@ -63,6 +63,16 @@ def test_slice_run_windows_separates_active_flux_and_stall_windows() -> None:
     events = [
         TelemetryEvent(
             run_id="R1",
+            timestamp="2026-12-01T00:00:00Z",
+            stream="git",
+            kind="commit_merged",
+            agent_id="Starling Provisioner",
+            module="root",
+            files=("README.md",),
+            metadata={"is_seed": True},
+        ),
+        TelemetryEvent(
+            run_id="R1",
             timestamp="2026-12-08T10:00:00Z",
             stream="git",
             kind="commit_merged",
@@ -84,6 +94,7 @@ def test_slice_run_windows_separates_active_flux_and_stall_windows() -> None:
     windows = slice_run_windows(events, window_hours=0.25)
     assert len(windows) == 2
     assert windows[0].window_index == 0
+    assert windows[0].start_iso == "2026-12-08T10:00:00Z"
     assert windows[0].is_stall is False
     assert windows[0].metrics.flux == pytest.approx(4.0)
     assert windows[1].window_index == 1
@@ -211,3 +222,84 @@ def test_stall_precursor_computes_lagged_pressure_before_stalls() -> None:
     assert ev.stall_precursor.active_pairs == 1
     assert ev.stall_precursor.mean_pressure_before_stall == pytest.approx(0.8)
     assert ev.stall_precursor.mean_pressure_before_active == pytest.approx(0.2)
+
+
+def test_slice_run_windows_skips_empty_trailing_infra_windows() -> None:
+    events = [
+        TelemetryEvent(
+            run_id="R1",
+            timestamp="2026-12-08T10:00:00Z",
+            stream="git",
+            kind="commit_merged",
+            agent_id="worker-1",
+            module="cfd_solver",
+            files=("cfd_solver/api.py",),
+        ),
+        TelemetryEvent(
+            run_id="R1",
+            timestamp="2026-12-08T10:30:00Z",
+            stream="tests",
+            kind="test_run",
+            agent_id="pytest",
+            module="tests",
+        ),
+        TelemetryEvent(
+            run_id="R1",
+            timestamp="2026-12-08T10:35:00Z",
+            stream="worktree",
+            kind="worktree_created",
+            agent_id="main",
+            module="workspace",
+            metadata={"branch": "main", "is_snapshot": True},
+        ),
+    ]
+    windows = slice_run_windows(events, window_hours=0.25)
+    assert len(windows) == 1
+    assert windows[0].window_index == 0
+    assert windows[0].metrics.active_agents == 1
+
+
+def test_evaluate_loro_excludes_flagged_runs_from_primary_totals() -> None:
+    windows = {
+        "R1": [_make_window("R1", 0, density=1.0, pressure=0.0, flux=4.0)],
+        "R1_DEV": [_make_window("R1_DEV", 0, density=1.0, pressure=0.0, flux=16.0)],
+    }
+    completeness = {"R1": _complete("R1"), "R1_DEV": _complete("R1_DEV")}
+    ev = evaluate_loro(
+        windows,
+        completeness,
+        excluded_runs={"R1_DEV": "deviated pilot"},
+    )
+    assert ev.complete_runs == ("R1",)
+    assert ev.excluded_runs == {"R1_DEV": "deviated pilot"}
+    assert ev.active_flux_windows == 1
+    md = render_experiment_results(
+        experiment_id="E-001",
+        hypothesis_id="H-001",
+        run_rows=[
+            {
+                "run_id": "R1",
+                "workers": 1,
+                "is_complete": True,
+                "excluded_from_primary": False,
+                "missing_streams": (),
+                "active_windows": 1,
+                "stall_windows": 0,
+                "staff_pass_rate": "6/6",
+            },
+            {
+                "run_id": "R1_DEV",
+                "workers": 1,
+                "is_complete": True,
+                "excluded_from_primary": True,
+                "missing_streams": (),
+                "active_windows": 1,
+                "stall_windows": 0,
+                "staff_pass_rate": "6/6",
+            },
+        ],
+        evaluation=ev,
+    )
+    assert "`R1_DEV`" in md
+    assert "| no |" in md
+    assert "1 excluded from primary" in md

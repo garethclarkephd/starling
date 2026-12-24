@@ -253,3 +253,65 @@ def test_collect_run_telemetry_combines_streams_and_flags_incomplete_runs(tmp_pa
     assert len(partial_events) >= 1
     assert partial_status.is_complete is False
     assert partial_status.missing_streams == ("session", "tests")
+
+
+def test_collect_tags_seed_commit_and_maps_single_worker_git_author(tmp_path: Path) -> None:
+    repo = tmp_path / "solver-run"
+    repo.mkdir()
+    seed_env = os.environ.copy()
+    seed_env.update(
+        {
+            "GIT_CONFIG_COUNT": "4",
+            "GIT_CONFIG_KEY_0": "commit.gpgsign",
+            "GIT_CONFIG_VALUE_0": "false",
+            "GIT_CONFIG_KEY_1": "core.hooksPath",
+            "GIT_CONFIG_VALUE_1": ".git/hooks",
+            "GIT_CONFIG_KEY_2": "user.name",
+            "GIT_CONFIG_VALUE_2": "Starling Provisioner",
+            "GIT_CONFIG_KEY_3": "user.email",
+            "GIT_CONFIG_VALUE_3": "runner@example.invalid",
+        }
+    )
+    subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], env=seed_env, check=True)
+    (repo / "README.md").write_text("seed\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "README.md"], env=seed_env, check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-m", "chore: seed Track A CFD solver starter"],
+        env=seed_env,
+        check=True,
+    )
+
+    worker_env = _isolated_git_env()
+    (repo / "solver.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "solver.py"], env=worker_env, check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "feat: solver"], env=worker_env, check=True)
+
+    session_file = tmp_path / "worker-1.jsonl"
+    session_file.write_text(
+        json.dumps(
+            {
+                "timestamp": "2026-12-08T10:05:00Z",
+                "type": "tool_use",
+                "agent_id": "worker-1",
+                "file_path": "solver.py",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    events, _ = collect_run_telemetry(
+        "E-001",
+        repo,
+        session_logs=[session_file],
+        expected_workers=1,
+    )
+    git_events = [e for e in events if e.stream == "git"]
+    assert len(git_events) == 2
+    seed_ev = next(e for e in git_events if e.metadata.get("is_seed"))
+    work_ev = next(e for e in git_events if not e.metadata.get("is_seed"))
+    assert seed_ev.agent_id == "Starling Provisioner"
+    assert work_ev.agent_id == "worker-1"
+    assert work_ev.metadata["git_author"] == "Synthetic Agent"
+    snap_events = [e for e in events if e.stream == "worktree"]
+    assert all(e.metadata.get("is_snapshot") is True for e in snap_events)

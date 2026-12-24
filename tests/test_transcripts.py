@@ -34,7 +34,7 @@ def test_export_antigravity_transcript_decodes_quoted_args_and_relativises_paths
                         "source": "MODEL",
                         "type": "PLANNER_RESPONSE",
                         "created_at": "2026-12-08T10:01:00Z",
-                        "model": "example-model",
+                        "model": "gemini-4-neon-high",
                         "input_tokens": 1200,
                         "cache_read_tokens": 9000,
                         "output_tokens": 250,

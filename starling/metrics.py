@@ -38,6 +38,30 @@ class FlowMetrics:
     window_hours: float
 
 
+INFRASTRUCTURE_TEST_AGENTS = frozenset({"pytest", "runner", "test-runner"})
+SEED_AGENT_IDS = frozenset({"Starling Provisioner"})
+PLACEHOLDER_MODULES = frozenset({"root", "workspace"})
+
+
+def is_seed_event(event: TelemetryEvent) -> bool:
+    """Return True when an event is the synthetic repo-provisioning seed commit."""
+    return bool(event.metadata.get("is_seed")) or event.agent_id in SEED_AGENT_IDS
+
+
+def _is_non_worker_event(event: TelemetryEvent) -> bool:
+    """Return True for infrastructure/snapshot events that are not coding workers."""
+    if is_seed_event(event):
+        return True
+    if event.stream == "tests" and event.kind == "test_run" and event.agent_id in INFRASTRUCTURE_TEST_AGENTS:
+        return True
+    if event.stream == "worktree" and not event.files:
+        if event.metadata.get("is_snapshot") and event.metadata.get("branch") == "main":
+            return True
+        if event.agent_id == "main":
+            return True
+    return False
+
+
 def compute_window_metrics(
     events: Iterable[TelemetryEvent],
     window_hours: float,
@@ -46,9 +70,12 @@ def compute_window_metrics(
     if window_hours <= 0:
         raise ValueError("window_hours must be strictly positive.")
 
-    event_list = list(events)
-    agents = {event.agent_id for event in event_list}
-    modules = {event.module for event in event_list}
+    event_list = [event for event in events if not is_seed_event(event)]
+    worker_events = [event for event in event_list if not _is_non_worker_event(event)]
+    agents = {event.agent_id for event in worker_events}
+    all_modules = {event.module for event in worker_events}
+    code_modules = {m for m in all_modules if m not in PLACEHOLDER_MODULES}
+    modules = code_modules if code_modules else all_modules
 
     merged_changes = sum(1 for event in event_list if event.kind == "commit_merged")
     textual_conflicts = sum(1 for event in event_list if event.kind == "merge_conflict")
@@ -57,7 +84,7 @@ def compute_window_metrics(
 
     file_agents: dict[str, set[str]] = defaultdict(set)
     file_touches: dict[str, int] = defaultdict(int)
-    for event in event_list:
+    for event in worker_events:
         for file_path in event.files:
             file_agents[file_path].add(event.agent_id)
             file_touches[file_path] += 1

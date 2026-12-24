@@ -39,6 +39,8 @@ from starling.schema import assess_completeness  # noqa: E402
 from starling.transcripts import (  # noqa: E402
     detect_transcript_format,
     export_transcript_to_session_jsonl,
+    parse_antigravity_transcript,
+    parse_claude_code_transcript,
 )
 
 
@@ -159,8 +161,24 @@ def cmd_worktree_add(args: argparse.Namespace, repo_root: Path) -> int:
         )
 
     env = _isolated_git_env()
+    agent_id = args.agent_id or args.branch
     subprocess.run(
         ["git", "-C", str(solver_repo), "worktree", "add", str(wt_dest), "-b", args.branch, args.base],
+        env=env,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(solver_repo), "config", "extensions.worktreeConfig", "true"],
+        env=env,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(wt_dest), "config", "--worktree", "user.name", agent_id],
+        env=env,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(wt_dest), "config", "--worktree", "user.email", f"{agent_id}@starling.invalid"],
         env=env,
         check=True,
     )
@@ -168,10 +186,11 @@ def cmd_worktree_add(args: argparse.Namespace, repo_root: Path) -> int:
         "run_id": args.run_id,
         "timestamp": _utc_now_iso(),
         "event": "worktree_created",
-        "agent_id": args.agent_id or args.branch,
+        "agent_id": agent_id,
         "branch": args.branch,
         "worktree_path": str(wt_dest),
         "module": args.module,
+        "git_author_set": agent_id,
     }
     log_path = _append_worktree_event(raw_dir, payload)
     print(json.dumps({**payload, "log_path": str(log_path)}, indent=2))
@@ -234,64 +253,6 @@ def cmd_grade(args: argparse.Namespace, repo_root: Path) -> int:
     return 0
 
 
-def cmd_finish(args: argparse.Namespace, repo_root: Path) -> int:
-    experiment_dir = _resolve_repo_path(repo_root, args.experiment)
-    cfg = _load_config(experiment_dir)
-    raw_dir = _resolve_repo_path(repo_root, cfg["raw_output_dir"]) / args.run_id
-    solver_repo = Path(args.repo).resolve()
-
-    # Copy in-run public JUnit XML if produced inside the fresh solver repo.
-    run_junit = solver_repo / "run-junit.xml"
-    if run_junit.is_file():
-        junit_dir = raw_dir / "junit"
-        junit_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(run_junit, junit_dir / "run-junit.xml")
-
-    if not args.skip_grade:
-        grade_args = argparse.Namespace(
-            experiment=args.experiment,
-            run_id=args.run_id,
-            repo=str(solver_repo),
-            allow_failures=True,
-        )
-        cmd_grade(grade_args, repo_root)
-
-    transcripts = list(args.transcript or ())
-    for idx, src in enumerate(transcripts):
-        src_path = Path(src).resolve()
-        if args.agent_id and len(transcripts) == 1:
-            aid = args.agent_id
-        elif args.agent_id:
-            aid = f"{args.agent_id}-{idx + 1}"
-        else:
-            aid = src_path.stem
-        exp_args = argparse.Namespace(
-            experiment=args.experiment,
-            run_id=args.run_id,
-            source=str(src_path),
-            repo=str(solver_repo),
-            agent_id=aid,
-            format=args.format,
-        )
-        cmd_export_session(exp_args, repo_root)
-
-    col_args = argparse.Namespace(
-        experiment=args.experiment,
-        run_id=args.run_id,
-        repo=str(solver_repo),
-        session_logs=None,
-        junit_xml=None,
-        worktree_log=args.worktree_log,
-    )
-    cmd_collect(col_args, repo_root)
-
-    ana_args = argparse.Namespace(
-        experiment=args.experiment,
-        write_results=args.write_results,
-    )
-    return cmd_analyse(ana_args, repo_root) if args.allow_failures else proc.returncode
-
-
 def cmd_export_session(args: argparse.Namespace, repo_root: Path) -> int:
     experiment_dir = _resolve_repo_path(repo_root, args.experiment)
     cfg = _load_config(experiment_dir)
@@ -316,6 +277,57 @@ def cmd_export_session(args: argparse.Namespace, repo_root: Path) -> int:
     }
     print(json.dumps(payload, indent=2))
     return 0
+
+
+def _parse_author_map(entries: Sequence[str] | None) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    for entry in entries or ():
+        if "=" not in entry:
+            raise ValueError(f"Expected --author-map entry as 'Git Author=agent-id', got {entry!r}.")
+        author, agent_id = entry.split("=", 1)
+        mapping[author.strip()] = agent_id.strip()
+    return mapping
+
+
+def _load_run_workers(raw_dir: Path) -> int | None:
+    meta_file = raw_dir / "run_meta.json"
+    if not meta_file.is_file():
+        return None
+    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+    workers = meta.get("workers")
+    return int(workers) if isinstance(workers, (int, str)) and str(workers).isdigit() else None
+
+
+def _export_merged_transcripts(
+    sources: Sequence[Path],
+    output_path: Path,
+    *,
+    fmt: str,
+    agent_id: str,
+    repo_root: Path | None,
+) -> int:
+    records: list[dict[str, Any]] = []
+    for src in sources:
+        detected = detect_transcript_format(src) if fmt == "auto" else fmt
+        if detected == "antigravity":
+            records.extend(parse_antigravity_transcript(src, agent_id=agent_id, repo_root=repo_root))
+        elif detected == "claude_code":
+            records.extend(parse_claude_code_transcript(src, agent_id=agent_id, repo_root=repo_root))
+        elif detected == "starling_session":
+            with src.open("r", encoding="utf-8") as handle:
+                for line in handle:
+                    if line.strip():
+                        rec = json.loads(line)
+                        rec["agent_id"] = agent_id
+                        records.append(rec)
+        else:
+            raise ValueError(f"Unsupported transcript format: {detected!r}")
+    records.sort(key=lambda r: str(r.get("timestamp", "")))
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with output_path.open("w", encoding="utf-8", newline="\n") as handle:
+        for rec in records:
+            handle.write(json.dumps(rec, sort_keys=True) + "\n")
+    return len(records)
 
 
 def cmd_collect(args: argparse.Namespace, repo_root: Path) -> int:
@@ -343,6 +355,9 @@ def cmd_collect(args: argparse.Namespace, repo_root: Path) -> int:
     if worktree_log is None and (raw_dir / "worktrees.jsonl").is_file():
         worktree_log = raw_dir / "worktrees.jsonl"
 
+    author_map = _parse_author_map(getattr(args, "author_map", None))
+    expected_workers = _load_run_workers(raw_dir)
+
     output_jsonl = raw_dir / "events.jsonl"
     events, status = collect_run_telemetry(
         args.run_id,
@@ -352,6 +367,8 @@ def cmd_collect(args: argparse.Namespace, repo_root: Path) -> int:
         junit_xml_paths=junit_inputs or None,
         output_jsonl=output_jsonl,
         required_streams=cfg.get("required_streams", ("git", "session", "tests")),
+        author_agent_map=author_map or None,
+        expected_workers=expected_workers,
     )
 
     completeness_payload = {
@@ -381,6 +398,7 @@ def cmd_analyse(args: argparse.Namespace, repo_root: Path) -> int:
 
     windows_by_run = {}
     completeness_by_run = {}
+    excluded_runs: dict[str, str] = {}
     run_rows: list[dict[str, Any]] = []
     all_windows = []
 
@@ -399,11 +417,12 @@ def cmd_analyse(args: argparse.Namespace, repo_root: Path) -> int:
             all_windows.extend(windows)
 
             meta_file = run_dir / "run_meta.json"
-            workers = (
-                json.loads(meta_file.read_text(encoding="utf-8")).get("workers", "?")
-                if meta_file.is_file()
-                else "?"
-            )
+            meta = json.loads(meta_file.read_text(encoding="utf-8")) if meta_file.is_file() else {}
+            workers = meta.get("workers", "?")
+            is_excluded = bool(meta.get("exclude_from_primary"))
+            exclusion_reason = str(meta.get("exclusion_reason") or "")
+            if is_excluded:
+                excluded_runs[run_id] = exclusion_reason or "excluded from primary LORO"
             staff_file = run_dir / "staff_summary.json"
             if staff_file.is_file():
                 staff_rate = json.loads(staff_file.read_text(encoding="utf-8")).get("staff_pass_rate", "n/a")
@@ -417,6 +436,8 @@ def cmd_analyse(args: argparse.Namespace, repo_root: Path) -> int:
                     "run_id": run_id,
                     "workers": workers,
                     "is_complete": status.is_complete,
+                    "excluded_from_primary": is_excluded,
+                    "exclusion_reason": exclusion_reason,
                     "missing_streams": status.missing_streams,
                     "active_windows": active_count,
                     "stall_windows": stall_count,
@@ -429,6 +450,7 @@ def cmd_analyse(args: argparse.Namespace, repo_root: Path) -> int:
     evaluation = evaluate_loro(
         windows_by_run,
         completeness_by_run,
+        excluded_runs=excluded_runs or None,
         min_relative_rmse_improvement=float(eval_cfg.get("min_relative_rmse_improvement", 0.10)),
         min_held_out_runs_won=int(eval_cfg.get("min_held_out_runs_won", 4)),
         min_active_flux_windows=int(eval_cfg.get("min_active_flux_windows", 12)),
@@ -450,6 +472,7 @@ def cmd_analyse(args: argparse.Namespace, repo_root: Path) -> int:
         "derived_output_path": str(derived_out),
         "complete_runs": list(evaluation.complete_runs),
         "flagged_incomplete_runs": {k: list(v) for k, v in evaluation.flagged_incomplete_runs.items()},
+        "excluded_runs": dict(evaluation.excluded_runs),
         "active_flux_windows": evaluation.active_flux_windows,
         "stall_windows": evaluation.stall_windows,
         "flow_loro_rmse": evaluation.flow.pooled_rmse,
@@ -485,24 +508,49 @@ def cmd_finish(args: argparse.Namespace, repo_root: Path) -> int:
         )
         cmd_grade(grade_args, repo_root)
 
-    transcripts = list(args.transcript or ())
-    for idx, src in enumerate(transcripts):
-        src_path = Path(src).resolve()
-        if args.agent_id and len(transcripts) == 1:
-            aid = args.agent_id
-        elif args.agent_id:
-            aid = f"{args.agent_id}-{idx + 1}"
-        else:
-            aid = src_path.stem
-        exp_args = argparse.Namespace(
-            experiment=args.experiment,
-            run_id=args.run_id,
-            source=str(src_path),
-            repo=str(solver_repo),
+    transcripts = [Path(src).resolve() for src in (args.transcript or ())]
+    expected_workers = _load_run_workers(raw_dir)
+    should_merge = len(transcripts) > 1 and (args.merge_transcripts or expected_workers == 1)
+    if should_merge:
+        aid = args.agent_id or "worker-1"
+        out_path = raw_dir / "sessions" / f"{aid}.jsonl"
+        count = _export_merged_transcripts(
+            transcripts,
+            out_path,
+            fmt=args.format,
             agent_id=aid,
-            format=args.format,
+            repo_root=solver_repo,
         )
-        cmd_export_session(exp_args, repo_root)
+        print(
+            json.dumps(
+                {
+                    "run_id": args.run_id,
+                    "format": args.format,
+                    "agent_id": aid,
+                    "sources_merged": len(transcripts),
+                    "events_exported": count,
+                    "output_path": str(out_path),
+                },
+                indent=2,
+            )
+        )
+    else:
+        for idx, src_path in enumerate(transcripts):
+            if args.agent_id and len(transcripts) == 1:
+                aid = args.agent_id
+            elif args.agent_id:
+                aid = f"{args.agent_id}-{idx + 1}"
+            else:
+                aid = src_path.stem
+            exp_args = argparse.Namespace(
+                experiment=args.experiment,
+                run_id=args.run_id,
+                source=str(src_path),
+                repo=str(solver_repo),
+                agent_id=aid,
+                format=args.format,
+            )
+            cmd_export_session(exp_args, repo_root)
 
     col_args = argparse.Namespace(
         experiment=args.experiment,
@@ -511,6 +559,7 @@ def cmd_finish(args: argparse.Namespace, repo_root: Path) -> int:
         session_logs=None,
         junit_xml=None,
         worktree_log=args.worktree_log,
+        author_map=args.author_map,
     )
     cmd_collect(col_args, repo_root)
 
@@ -582,6 +631,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_col.add_argument("--session-logs", nargs="*", help="Session JSONL file(s) or directory.")
     p_col.add_argument("--junit-xml", nargs="*", help="pytest --junitxml file(s).")
     p_col.add_argument("--worktree-log", help="Optional worktree lifecycle JSONL log.")
+    p_col.add_argument(
+        "--author-map",
+        action="append",
+        help="Map git author name to worker agent_id as 'Git Author=agent-id' (repeatable).",
+    )
 
     p_ana = sub.add_parser("analyse", help="Slice windows, run LORO evaluation, and render results.md.")
     p_ana.add_argument("--experiment", required=True)
@@ -603,6 +657,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Transcript format (default: auto-detect).",
     )
     p_fin.add_argument("--worktree-log", help="Optional worktree lifecycle JSONL log.")
+    p_fin.add_argument(
+        "--merge-transcripts",
+        action="store_true",
+        help="Merge multiple transcripts under one agent_id (automatic when run workers == 1).",
+    )
+    p_fin.add_argument(
+        "--author-map",
+        action="append",
+        help="Map git author name to worker agent_id as 'Git Author=agent-id' (repeatable).",
+    )
     p_fin.add_argument("--skip-grade", action="store_true", help="Skip external staff grading step.")
     p_fin.add_argument("--write-results", action="store_true", help="Write rendered Markdown to <experiment>/results.md.")
 

@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-from starling.metrics import FlowMetrics, compute_window_metrics
+from starling.metrics import FlowMetrics, compute_window_metrics, is_seed_event
 from starling.models import (
     FlowObservation,
     ModelFit,
@@ -79,6 +79,7 @@ class LoroEvaluation:
 
     complete_runs: tuple[str, ...]
     flagged_incomplete_runs: Mapping[str, tuple[str, ...]]
+    excluded_runs: Mapping[str, str]
     active_flux_windows: int
     stall_windows: int
     density_pressure_corr: float | None
@@ -117,7 +118,11 @@ def slice_run_windows(
         raise ValueError(f"slice_run_windows expects events from one run, got {sorted(run_ids)}.")
     run_id = next(iter(run_ids))
 
-    ordered = sorted(events, key=lambda e: _parse_iso(e.timestamp))
+    non_seed = [event for event in events if not is_seed_event(event)]
+    if not non_seed:
+        return []
+
+    ordered = sorted(non_seed, key=lambda e: _parse_iso(e.timestamp))
     t0 = _parse_iso(ordered[0].timestamp)
     window_seconds = window_hours * 3600.0
 
@@ -132,6 +137,12 @@ def slice_run_windows(
         start_dt = t0 + timedelta(seconds=idx * window_seconds)
         end_dt = start_dt + timedelta(seconds=window_seconds)
         metrics = compute_window_metrics(buckets[idx], window_hours=window_hours)
+        if (
+            metrics.active_agents == 0
+            and metrics.merged_changes == 0
+            and metrics.conflict_and_rework_events == 0
+        ):
+            continue
         is_stall = metrics.active_agents > 0 and metrics.flux == 0.0
         records.append(
             WindowRecord(
@@ -208,6 +219,7 @@ def evaluate_loro(
     windows_by_run: Mapping[str, Sequence[WindowRecord]],
     completeness_by_run: Mapping[str, TelemetryCompleteness],
     *,
+    excluded_runs: Mapping[str, str] | None = None,
     min_relative_rmse_improvement: float = 0.10,
     min_held_out_runs_won: int = 4,
     min_active_flux_windows: int = 12,
@@ -216,9 +228,15 @@ def evaluate_loro(
     """Evaluate flow vs closed-queueing and USL models via leave-one-run-out CV."""
     complete_runs: list[str] = []
     flagged_incomplete: dict[str, tuple[str, ...]] = {}
+    excluded_map: dict[str, str] = {}
 
     for run_id in sorted(completeness_by_run):
         status = completeness_by_run[run_id]
+        if excluded_runs and run_id in excluded_runs:
+            excluded_map[run_id] = excluded_runs[run_id] or "excluded from primary LORO"
+            if not status.is_complete:
+                flagged_incomplete[run_id] = status.missing_streams
+            continue
         if status.is_complete:
             complete_runs.append(run_id)
         else:
@@ -336,6 +354,7 @@ def evaluate_loro(
     return LoroEvaluation(
         complete_runs=tuple(complete_runs),
         flagged_incomplete_runs=flagged_incomplete,
+        excluded_runs=excluded_map,
         active_flux_windows=total_active_windows,
         stall_windows=stall_count,
         density_pressure_corr=corr,
@@ -363,26 +382,33 @@ def render_experiment_results(
     total_runs = len(run_rows)
     complete_count = len(evaluation.complete_runs)
     flagged_count = len(evaluation.flagged_incomplete_runs)
+    excluded_count = len(evaluation.excluded_runs)
+
+    status_parts = [f"{complete_count} primary complete", f"{flagged_count} flagged incomplete"]
+    if excluded_count:
+        status_parts.append(f"{excluded_count} excluded from primary")
+    status_parts.append(f"{total_runs} total runs")
 
     lines = [
         f"# Experiment {experiment_id} Results",
         "",
-        f"- **Status:** Analysed ({complete_count} complete, {flagged_count} flagged incomplete, {total_runs} total runs)",
+        f"- **Status:** Analysed ({', '.join(status_parts)})",
         f"- **Hypothesis:** [{hypothesis_id}](../../docs/hypotheses/{hypothesis_id}.md)",
         "- **Protocol:** [protocol.md](protocol.md)",
         f"- **Verdict:** `{evaluation.verdict}` ({evaluation.verdict_reason})",
         "",
         "## 1. Run Ledger and Telemetry Completeness",
         "",
-        "Every executed run appears here regardless of telemetry completeness. Runs with `is_complete = False` stay visible with their missing streams listed and are excluded from primary LORO totals.",
+        "Every executed run appears here regardless of telemetry completeness or primary-LORO exclusion. Runs with `is_complete = False` or `exclude_from_primary = True` stay visible with their reasons listed.",
         "",
-        "| Run ID | Workers ($N$) | Complete? | Missing streams | Active windows | Stall windows | Staff pass rate |",
-        "| :--- | :---: | :---: | :--- | :---: | :---: | :---: |",
+        "| Run ID | Workers ($N$) | Complete? | Primary? | Missing streams | Active windows | Stall windows | Staff pass rate |",
+        "| :--- | :---: | :---: | :---: | :--- | :---: | :---: | :---: |",
     ]
     for row in run_rows:
         missing = ", ".join(row.get("missing_streams") or ()) or "none"
+        primary_label = "no" if row.get("excluded_from_primary") else ("yes" if row["is_complete"] else "no")
         lines.append(
-            f"| `{row['run_id']}` | {row.get('workers', '?')} | {row['is_complete']} | "
+            f"| `{row['run_id']}` | {row.get('workers', '?')} | {row['is_complete']} | {primary_label} | "
             f"{missing} | {row['active_windows']} | {row['stall_windows']} | "
             f"{row.get('staff_pass_rate', 'n/a')} |"
         )

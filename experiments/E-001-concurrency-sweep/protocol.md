@@ -2,7 +2,7 @@
 
 - **Experiment ID:** `E-001-concurrency-sweep`
 - **Hypothesis:** [H-001](../../docs/hypotheses/H-001.md) (pre-registered before execution)
-- **Status:** Ready to run (0 of 6 runs executed)
+- **Status:** Three of six matrix cells have a clean primary run; three replacement runs are declared below
 - **Configuration:** [config.json](config.json)
 
 ## 1. Run Matrix
@@ -17,6 +17,8 @@
 | `E-001-N2-R2` | 2 | 2 | Coordinator + 2 linked-worktree workers |
 | `E-001-N4-R1` | 4 | 1 | Coordinator + 4 linked-worktree workers |
 | `E-001-N4-R2` | 4 | 2 | Coordinator + 4 linked-worktree workers |
+
+Replacement runs keep the matrix cell and add a `b` suffix. `E-001-N1-R1b` replaces the deviated pilot `E-001-N1-R1`. `E-001-N2-R2b`, `E-001-N4-R1b` and `E-001-N4-R2b` (declared 2026-12-24, before launch) replace three runs whose workers were resumed with a second prompt after a quota failure. Replaced runs stay in the ledger. Runs execute one at a time.
 
 All six runs operate under the subscription-only rule: interactive sessions, subagents, or scheduled routines only. Metered LLM API calls are forbidden.
 
